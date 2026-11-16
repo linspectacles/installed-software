@@ -155,7 +155,75 @@ def _flatpak_metadata(record):
         cmd.append(_safe_identifier(branch))
     output = _run_local(cmd).strip()
     fields = _colon_fields(output)
-    return fields or [("Flatpak Information", output)] if output else []
+    if not fields and output:
+        fields = [("Flatpak Information", output)]
+
+    # The following queries only run in this selected-row worker. They inspect
+    # local Flatpak information; each optional failure remains visibly distinct.
+    def local_detail(args):
+        try:
+            output = _run_local(args).strip()
+            return output if output else "None reported"
+        except RuntimeError as exc:
+            return f"Unavailable: {exc}"
+
+    def app_info(option):
+        return local_detail(["flatpak", "info", option, *cmd[2:]])
+
+    def section(title):
+        fields.append(("_flatpak_section", title))
+
+    section("RUNTIME")
+    runtime = app_info("--show-runtime")
+    fields.append(("Required Runtime", runtime))
+    fields.append(("SDK", app_info("--show-sdk")))
+    fields.append(("Matching Extensions", app_info("--show-extensions")))
+    if runtime not in ("", "None reported") and not runtime.startswith("Unavailable:"):
+        # Never infer runtime availability from the application's installation.
+        # A runtime can reside in a different Flatpak installation.
+        try:
+            listings = _run_local([
+                "flatpak", "list", "--runtime", "--all",
+                "--columns=ref:full,installation:full",
+            ])
+            locations = []
+            for line in listings.splitlines():
+                parts = line.split("\t", 1)
+                listed_ref = parts[0].strip().removeprefix("runtime/")
+                if listed_ref == runtime:
+                    locations.append(parts[1].strip() if len(parts) == 2 else "unknown installation")
+            location_text = ", ".join(dict.fromkeys(locations)) if locations else "Not found in the locally listed installed runtimes"
+        except RuntimeError as exc:
+            location_text = f"Unavailable: {exc}"
+        fields.append(("Runtime Installation", location_text))
+
+    section("SANDBOX PERMISSIONS")
+    fields.append(("Flatpak-Reported Permissions", app_info("--show-permissions")))
+
+    section("PERMISSION OVERRIDES")
+    # User/global and per-application policy apply to a user's session even
+    # when the application itself belongs to a system-wide installation.
+    system_scope = ["--system"]
+    if installation.lower() not in ("user", "system", "", "-"):
+        system_scope = [f"--installation={_safe_identifier(installation)}"]
+    for label, scope, selected_app in (
+        ("User Global Overrides", ["--user"], False),
+        ("User Application Overrides", ["--user"], True),
+        ("System Global Overrides", system_scope, False),
+        ("System Application Overrides", system_scope, True),
+    ):
+        argv = ["flatpak", "override", *scope, "--show"]
+        if selected_app:
+            argv.append(app_id)
+        fields.append((label, local_detail(argv)))
+
+    section("PORTAL PERMISSIONS")
+    # Portal permissions are current-user permission-store records; they can
+    # include denials and are not proof of effective running-process access.
+    fields.append(("Current-User Portal Permission Records", local_detail([
+        "flatpak", "permission-show", app_id,
+    ])))
+    return fields
 
 
 def _snap_metadata(record):

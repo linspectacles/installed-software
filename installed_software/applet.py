@@ -8,7 +8,7 @@ APPLET_ID = 'linspectacles-installed-software'
 APPLET_NAME = 'Installed Software'
 APPLET_AUTHOR = "brunonlinespace"
 APPLET_EDITOR = "brunonlinespace"
-APPLET_VERSION = '0.0.9'
+APPLET_VERSION = '0.1.0'
 APPLET_ORGANIZATION_ID = 'linspectacles'
 APPLET_ORGANIZATION_URL = 'https://github.com/linspectacles/'
 APPLET_REPOSITORY = 'https://github.com/linspectacles/installed-software'
@@ -1063,7 +1063,10 @@ class InstalledSoftwareTab(BaseInspectorTab):
                     if not fields:
                         self.append_key_value("Status", "No additional local metadata reported")
                     for label, value in fields:
-                        self.append_key_value(label, value)
+                        if backend == "Flatpak" and label == "_flatpak_section":
+                            self.append_info(f"\n--- {value} ---\n")
+                        else:
+                            self.append_key_value(label, value)
 
     def _scroll_details_to_top(self):
         cursor = self.info_text.textCursor()
@@ -1144,12 +1147,17 @@ class InstalledSoftwareTab(BaseInspectorTab):
             "  RPM: rpm -qi, --requires and --provides for the selected installed package.\n"
             "  dpkg: dpkg-query -s for the selected installed package.\n"
             "  pacman: pacman -Qi for the selected installed package.\n"
-            "  Flatpak: flatpak info for the selected installed application.\n"
+            "  Flatpak: flatpak info, --show-runtime, --show-sdk, --show-extensions and --show-permissions on selection.\n"
+            "  Flatpak: flatpak list --runtime --all --columns=ref,installation to check locally installed runtimes on selection.\n"
+            "  Flatpak overrides: flatpak override --show (user/system, global/application scope).\n"
+            "  Flatpak portal permission records: flatpak permission-show for the selected application and current user.\n"
             "  Snap: installed /snap/<name>/current/meta/snap.yaml, when readable.\n"
             "  AppImages have no authoritative package metadata; their existing file information remains unchanged.\n\n"
             "Important distinctions\n"
             "  AppImage discovery is folder-based because AppImage has no authoritative system-wide installed-package database.\n"
             "  Missing or unreadable AppImage search folders are skipped.\n"
+            "  Flatpak permissions, override layers and portal grants are separate records; they do not prove exact effective access of a running sandbox.\n"
+            "  Flatpak detail lookups are read-only, on selection only, and use locally available information without network access.\n"
             "  Installed Software never installs, removes, updates or modifies software."
         )
 

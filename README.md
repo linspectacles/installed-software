@@ -4,7 +4,7 @@
 
 Installed Software is a read-only, explicit-scan software inventory combining distribution packages, Flatpak applications, Snap packages and AppImages discovered in configured folders.
 
-Current release: **0.0.9**
+Current release: **0.1.0**
 
 Repository: <https://github.com/linspectacles/installed-software>
 
@@ -27,7 +27,9 @@ The applet reports information available from its documented Linux sources. Data
 ## Highlights
 
 - Distribution-package inventory using the native RPM, dpkg or pacman backend selected for the system.
+- Rich local package metadata is retrieved asynchronously when a package is selected and cached until the next scan.
 - Flatpak application inventory when `flatpak` is available.
+- Selected Flatpaks expose runtime and SDK details, installed runtime matches, sandbox permissions, override layers and current-user portal permission records.
 - Snap package inventory when `snap` is available.
 - Recursive AppImage discovery inside user-configured search folders.
 - AppImage architecture read from the ELF header where available, with conservative name/version inference from filenames.
@@ -40,13 +42,19 @@ The applet reports information available from its documented Linux sources. Data
 - `rpm -qa ...`, `dpkg-query -W ...`, or `pacman -Q` depending on the detected system.
 - `flatpak list --app ...` where available.
 - `snap list` where available.
+- On-demand native package details from `rpm -qi`, `rpm -q --requires`, `rpm -q --provides`, `dpkg-query -s` or `pacman -Qi`; locally installed Snap metadata from `snap.yaml` where readable.
+- On-demand Flatpak details from `flatpak info` (including `--show-runtime`, `--show-sdk`, `--show-extensions` and `--show-permissions`), `flatpak list --runtime --all`, `flatpak override --show` and `flatpak permission-show`.
 - Configured folders for `.AppImage` discovery.
 
 The applet uses those sources according to the acquisition paths implemented in this release. Optional tools or privileged helpers only affect the views/actions that explicitly use them; they are not treated as silent substitutes for unrelated sources.
 
+The initial scan builds the inventory only. Additional local metadata is requested asynchronously on selection, cached for the current scan and refreshed after Scan Again; these lookups do not initiate network queries. Flatpak-reported permissions, user/system overrides and portal permission records are separate evidence, not proof of the complete effective permissions of a running sandbox.
+
 ## Interface
 
 Installed Software follows the LinSpectacles inventory + **Metadata Details** pattern where applicable: an acquired inventory remains separate from the details for the selected record, and search/filter controls operate on the data the applet has actually collected.
+
+Keyboard shortcuts: `F3` shows or hides Metadata Details; `Ctrl+L` switches the details layout; `Shift+F5` scans again; `Ctrl+/` opens Options; and `Ctrl+F` focuses Search.
 
 The applet's **Options** surface provides the presentation/source/about controls implemented by this release, together with export controls where present in the source. Applet-specific actions remain explicit rather than being folded into background collection.
 
