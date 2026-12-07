@@ -106,7 +106,11 @@ def _rpm_metadata(record):
     if values.get("Version", "") + "-" + values.get("Release", "") != version:
         raise RuntimeError("RPM package version changed since the scan; run Scan Again")
     for flag, heading in (("--requires", "Requires"), ("--provides", "Provides")):
-        output = _run_local(["rpm", "-q", flag, "--", package]).strip()
+        try:
+            output = _run_local(["rpm", "-q", flag, "--", package]).strip()
+        except RuntimeError as exc:
+            fields.append((heading, f"Unavailable: {exc}"))
+            continue
         if output:
             fields.append((heading, output))
     return fields
@@ -124,7 +128,7 @@ def _dpkg_metadata(record):
         raise RuntimeError("dpkg package version changed since the scan; run Scan Again")
     if arch not in ("", "-") and values.get("Architecture") != arch:
         raise RuntimeError("dpkg package architecture changed since the scan; run Scan Again")
-    if values.get("Status") != "install ok installed":
+    if values.get("Status", "").split()[-1:] != ["installed"]:
         raise RuntimeError("dpkg package installation status changed; run Scan Again")
     return fields
 

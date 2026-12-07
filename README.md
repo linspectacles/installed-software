@@ -4,7 +4,7 @@
 
 Installed Software is a read-only, explicit-scan software inventory combining distribution packages, Flatpak applications, Snap packages and AppImages discovered in configured folders.
 
-Current release: **0.1.0**
+Current release: **0.1.3**
 
 Repository: <https://github.com/linspectacles/installed-software>
 
@@ -35,6 +35,7 @@ The applet reports information available from its documented Linux sources. Data
 - AppImage architecture read from the ELF header where available, with conservative name/version inference from filenames.
 - Scanning is explicit rather than hidden background package discovery.
 - AppImage search folders are configurable and unreadable/missing folders are skipped.
+- **Documentation... / F4** discovers and reads locally associated documentation for the selected entry, on demand; no network or privilege is used.
 
 ## Data sources and acquisition
 
@@ -45,6 +46,7 @@ The applet reports information available from its documented Linux sources. Data
 - On-demand native package details from `rpm -qi`, `rpm -q --requires`, `rpm -q --provides`, `dpkg-query -s` or `pacman -Qi`; locally installed Snap metadata from `snap.yaml` where readable.
 - On-demand Flatpak details from `flatpak info` (including `--show-runtime`, `--show-sdk`, `--show-extensions` and `--show-permissions`), `flatpak list --runtime --all`, `flatpak override --show` and `flatpak permission-show`.
 - Configured folders for `.AppImage` discovery.
+- On-demand local documentation: `rpm -qd` (with a selected-package identity check), `dpkg-query -L`, `pacman -Ql`, selected Flatpak deployment via `flatpak info --show-location`, mounted Snap revision documentation directories, or exact-name AppImage companion files.
 
 The applet uses those sources according to the acquisition paths implemented in this release. Optional tools or privileged helpers only affect the views/actions that explicitly use them; they are not treated as silent substitutes for unrelated sources.
 
@@ -54,7 +56,9 @@ The initial scan builds the inventory only. Additional local metadata is request
 
 Installed Software follows the LinSpectacles inventory + **Metadata Details** pattern where applicable: an acquired inventory remains separate from the details for the selected record, and search/filter controls operate on the data the applet has actually collected.
 
-Keyboard shortcuts: `F3` shows or hides Metadata Details; `Ctrl+L` switches the details layout; `Shift+F5` scans again; `Ctrl+/` opens Options; and `Ctrl+F` focuses Search.
+Keyboard shortcuts: `F4` opens offline Documentation for the selected entry; `F3` shows or hides Metadata Details; `Ctrl+L` switches the details layout; `Shift+F5` scans again; `Ctrl+/` opens Options; and `Ctrl+F` focuses Search.
+
+The dedicated **Documentation...** button reads only local documentation attributable to the selected installed entry: package-owned files or files within its local deployment; AppImage companions are labelled as associated, not verified package-owned. Plain text, compressed text, HTML (text-only) and local manual pages can be viewed internally; PDFs are listed when found but cannot be displayed by the built-in text viewer. Missing documentation is not evidence that none exists. Documentation is not scanned as part of the initial inventory.
 
 The applet's **Options** surface provides the presentation/source/about controls implemented by this release, together with export controls where present in the source. Applet-specific actions remain explicit rather than being folded into background collection.
 
@@ -66,7 +70,7 @@ Installed Software inventories software; it does not install, remove, update or 
 
 The supplied source is directly runnable on Linux. The Python-side requirements are:
 
-- Python 3.
+- Python 3.10 or newer (with a compatible PyQt6 installation).
 - PyQt6 for the graphical interface.
 
 Create a local virtual environment if you do not already have the required Python packages in the environment you want to use:
@@ -108,6 +112,7 @@ linspectacles_installed_software/
     ├── applet.py
     ├── _support.py
     ├── _package_metadata.py
+    ├── _documentation.py
     └── icon.png
 ```
 

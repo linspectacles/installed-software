@@ -8,7 +8,7 @@ APPLET_ID = 'linspectacles-installed-software'
 APPLET_NAME = 'Installed Software'
 APPLET_AUTHOR = "brunonlinespace"
 APPLET_EDITOR = "brunonlinespace"
-APPLET_VERSION = '0.1.0'
+APPLET_VERSION = '0.1.3'
 APPLET_ORGANIZATION_ID = 'linspectacles'
 APPLET_ORGANIZATION_URL = 'https://github.com/linspectacles/'
 APPLET_REPOSITORY = 'https://github.com/linspectacles/installed-software'
@@ -25,10 +25,11 @@ from PyQt6.QtGui import QColor, QKeySequence, QPixmap, QShortcut, QTextCharForma
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QTableWidgetItem,
-    QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QSplitter, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 from ._support import BaseInspectorTab, export_records_dialog, metadata_font_qss
 from ._package_metadata import lookup_package_metadata
+from ._documentation import discover_documentation, read_document
 
 class InstalledSoftwareConfig:
     DEFAULT_APPIMAGE_FOLDERS = ["~/Applications", "~/.local/bin", "~/Downloads", "/opt"]
@@ -152,6 +153,7 @@ def _populate_sources_canvas(widget, text):
         "AppImages",
         "System package backend selection",
         "Selected-record metadata",
+        "Local documentation (Documentation... / F4)",
         "Important distinctions",
     }
     heading_format = QTextCharFormat()
@@ -266,7 +268,7 @@ class InstalledSoftwareOptionsDialog(QDialog):
         shortcut_note = QLabel(
             "F3 hides/restores Metadata Details. Ctrl+L toggles Horizontal/Vertical layout. "
             "Shift+F5 scans installed software or scans again. Ctrl+/ opens Options. "
-            "Ctrl+F focuses Search and selects its contents."
+            "Ctrl+F focuses Search and selects its contents. F4 opens local Documentation for the selected package."
         )
         shortcut_note.setWordWrap(True)
         appearance_layout.addWidget(shortcut_note)
@@ -554,6 +556,143 @@ class _MetadataLookup(QRunnable):
         self.signals.finished.emit(self.generation, self.record_key, result)
 
 
+class _DocumentationTaskSignals(QObject):
+    finished = pyqtSignal(object, object)
+
+
+class _DocumentationTask(QRunnable):
+    """Read only local documentation data, never from the GUI thread."""
+
+    def __init__(self, request_id, payload, *, read=False):
+        super().__init__()
+        self.request_id = request_id
+        self.payload = dict(payload)
+        self.read = read
+        self.signals = _DocumentationTaskSignals()
+
+    def run(self):
+        try:
+            result = read_document(self.payload) if self.read else discover_documentation(self.payload)
+        except Exception as exc:
+            result = {"status": "error", "message": f"Local documentation lookup failed: {exc}", "documents": []}
+        self.signals.finished.emit(self.request_id, result)
+
+
+class InstalledSoftwareDocumentationDialog(QDialog):
+    """Modeless viewer bound to the inventory record at opening time."""
+
+    def __init__(self, owner, record):
+        super().__init__(owner)
+        self.owner = owner
+        self.record = dict(record)
+        self.record_key = owner._detail_key(record)
+        self.generation = owner._metadata_generation
+        self._tasks = {}
+        self._read_token = 0
+        self._documents = []
+        self.setWindowTitle(f"Documentation — {record.get('name', 'Installed Software')}")
+        self.resize(980, 630)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 14, 14, 14)
+        outer.setSpacing(10)
+        heading = QLabel(f"Local documentation for {record.get('name', 'selected software')}")
+        heading.setTextFormat(Qt.TextFormat.PlainText)
+        heading_font = heading.font()
+        heading_font.setBold(True)
+        heading.setFont(heading_font)
+        outer.addWidget(heading)
+        self.status_text = QLabel("Searching installed local documentation...")
+        self.status_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_text.setWordWrap(True)
+        outer.addWidget(self.status_text)
+
+        panes = QSplitter(Qt.Orientation.Horizontal)
+        self.document_list = QListWidget()
+        self.document_list.currentRowChanged.connect(self._choose_document)
+        panes.addWidget(self.document_list)
+        preview = QWidget()
+        preview_layout = QVBoxLayout(preview)
+        preview_layout.setContentsMargins(8, 0, 0, 0)
+        preview_layout.setSpacing(8)
+        self.document_info = QLabel("Select a local document to read.")
+        self.document_info.setTextFormat(Qt.TextFormat.PlainText)
+        self.document_info.setWordWrap(True)
+        preview_layout.addWidget(self.document_info)
+        self.viewer = QTextEdit()
+        self.viewer.setReadOnly(True)
+        self.viewer.setAcceptRichText(False)
+        self.viewer.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
+        chosen_font = getattr(owner, "_metadata_font", None)
+        if chosen_font is not None:
+            self.viewer.setFont(chosen_font)
+        self.viewer.setStyleSheet(
+            "QTextEdit { background-color: #151719; color: #dcdcdc; border: 1px solid #333333; }"
+        )
+        preview_layout.addWidget(self.viewer, 1)
+        panes.addWidget(preview)
+        panes.setSizes([325, 625])
+        outer.addWidget(panes, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+
+        cached = owner._documentation_cache.get((self.generation, self.record_key))
+        if cached is not None:
+            self._discovered(None, cached)
+        else:
+            self._start_task("discovery", self.record, self._discovered)
+
+    def _start_task(self, request_id, payload, callback, *, read=False):
+        task = _DocumentationTask(request_id, payload, read=read)
+        task.signals.finished.connect(callback)
+        self._tasks[request_id] = task
+        QThreadPool.globalInstance().start(task)
+
+    def _discovered(self, request_id, result):
+        self._tasks.pop("discovery", None)
+        if self.generation != self.owner._metadata_generation:
+            self.status_text.setText("Inventory changed; use Scan Again and reopen Documentation.")
+            return
+        self.owner._documentation_cache[(self.generation, self.record_key)] = result
+        self.status_text.setText(result.get("message", "Local documentation lookup finished."))
+        self._documents = list(result.get("documents", []))
+        if result.get("status") != "found":
+            self.viewer.setPlainText(result.get("message", "No locally installed documentation found."))
+            return
+        for document in self._documents:
+            self.document_list.addItem(f"{document['type']} · {document['name']}")
+        self.document_list.setCurrentRow(0)
+
+    def _choose_document(self, row):
+        self._read_token += 1
+        if row < 0 or row >= len(self._documents):
+            self.document_info.setText("Select a local document to read.")
+            self.viewer.clear()
+            return
+        document = self._documents[row]
+        self.document_info.setText(
+            f"{document['name']}  ·  {document['type']}\n"
+            f"Source: {document['path']}\n"
+            f"Attribution: {document['provenance']}"
+        )
+        self.viewer.setPlainText("Opening local documentation...")
+        request_id = self._read_token
+        self._start_task(request_id, document, self._read_finished, read=True)
+
+    def _read_finished(self, request_id, result):
+        self._tasks.pop(request_id, None)
+        if request_id != self._read_token or self.generation != self.owner._metadata_generation:
+            return
+        body = result.get("text", "")
+        note = result.get("message", "")
+        self.viewer.setPlainText((note + "\n\n" + body).strip())
+        cursor = self.viewer.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        self.viewer.setTextCursor(cursor)
+
+
 class InstalledSoftwareTab(BaseInspectorTab):
     """Unified, explicit-scan inventory for distro packages, Flatpak, Snap and AppImage."""
 
@@ -600,6 +739,13 @@ class InstalledSoftwareTab(BaseInspectorTab):
         self._detail_timer.setSingleShot(True)
         self._detail_timer.timeout.connect(self._fetch_selected_metadata)
 
+        self._documentation_cache = {}
+        self._documentation_dialog = None
+        self.documentation_btn = QPushButton("Documentation...")
+        self.documentation_btn.setEnabled(False)
+        self.documentation_btn.clicked.connect(self.show_documentation)
+        self.dash_layout.insertWidget(self.dash_layout.indexOf(self.refresh_btn), self.documentation_btn)
+
         self._shortcuts = []
         self._install_shortcuts()
 
@@ -621,20 +767,37 @@ class InstalledSoftwareTab(BaseInspectorTab):
             if matches_type and matches_query:
                 matches.append(record)
 
-        self.table.setSortingEnabled(False)
-        self.table.setRowCount(len(matches))
-        for row, record in enumerate(matches):
-            for column_index, (column_id, _, _, alignment) in enumerate(self.columns):
-                value = record.get(column_id, "")
-                item = QTableWidgetItem(str(value))
-                if column_index == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, record)
-                if alignment == "right":
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                else:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                self.table.setItem(row, column_index, item)
-        self.table.setSortingEnabled(False)
+        previous = self.current_record()
+        previous_key = self._detail_key(previous) if previous else None
+        self._detail_timer.stop()
+        was_blocked = self.table.blockSignals(True)
+        try:
+            self.table.setSortingEnabled(False)
+            self.table.setRowCount(len(matches))
+            for row, record in enumerate(matches):
+                for column_index, (column_id, _, _, alignment) in enumerate(self.columns):
+                    value = record.get(column_id, "")
+                    item = QTableWidgetItem(str(value))
+                    if column_index == 0:
+                        item.setData(Qt.ItemDataRole.UserRole, record)
+                    if alignment == "right":
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    else:
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                    self.table.setItem(row, column_index, item)
+            self.table.setSortingEnabled(False)
+            if previous_key is not None and matches:
+                selected_row = next(
+                    (row for row, record in enumerate(matches)
+                     if self._detail_key(record) == previous_key), 0
+                )
+                self.table.selectRow(selected_row)
+            else:
+                self.table.clearSelection()
+                self.table.setCurrentCell(-1, -1)
+        finally:
+            self.table.blockSignals(was_blocked)
+        self.on_module_select()
 
         if query or selected_type != "All Types":
             self.filter_status_lbl.setText(
@@ -723,19 +886,21 @@ class InstalledSoftwareTab(BaseInspectorTab):
                     except (TypeError, ValueError, OSError):
                         pass
                     records.append(record)
-            return records, "RPM"
+            if result.returncode != 0:
+                return records, "RPM", f"failed ({result.stderr.strip() or f'exit {result.returncode}'})"
+            return records, "RPM", None
 
         if backend == "dpkg":
-            fmt = "${Package}\\t${Version}\\t${Architecture}\\t${binary:Summary}\\n"
+            fmt = "${Package}\\t${Version}\\t${Architecture}\\t${binary:Summary}\\t${Status}\\n"
             result = self._run(["dpkg-query", "-W", f"-f={fmt}"], timeout=45)
             if result.returncode == 0:
                 for line in result.stdout.splitlines():
-                    parts = line.split("\t", 3)
-                    if len(parts) < 3:
+                    parts = line.split("\t", 4)
+                    if len(parts) != 5:
                         continue
-                    while len(parts) < 4:
-                        parts.append("")
-                    name, version, arch, summary = parts
+                    name, version, arch, summary, status = parts
+                    if status.split()[-1:] != ["installed"]:
+                        continue
                     records.append({
                         "name": name,
                         "category": "System Package",
@@ -744,7 +909,9 @@ class InstalledSoftwareTab(BaseInspectorTab):
                         "source": "dpkg",
                         "summary": summary or "-",
                     })
-            return records, "dpkg"
+            if result.returncode != 0:
+                return records, "dpkg", f"failed ({result.stderr.strip() or f'exit {result.returncode}'})"
+            return records, "dpkg", None
 
         if backend == "pacman":
             result = self._run(["pacman", "-Q"], timeout=45)
@@ -760,13 +927,15 @@ class InstalledSoftwareTab(BaseInspectorTab):
                         "architecture": "-",
                         "source": "pacman",
                     })
-            return records, "pacman"
+            if result.returncode != 0:
+                return records, "pacman", f"failed ({result.stderr.strip() or f'exit {result.returncode}'})"
+            return records, "pacman", None
 
-        return records, None
+        return records, None, "unavailable"
 
     def _collect_flatpaks(self):
         if not shutil.which("flatpak"):
-            return [], False
+            return [], False, "unavailable"
 
         columns = "application,name,version,branch,arch,origin,installation"
         result = self._run(["flatpak", "list", "--app", f"--columns={columns}"], timeout=35)
@@ -775,7 +944,7 @@ class InstalledSoftwareTab(BaseInspectorTab):
             columns = "application,name,version,branch,arch,origin"
             result = self._run(["flatpak", "list", "--app", f"--columns={columns}"], timeout=35)
         if result.returncode != 0:
-            return [], True
+            return [], True, f"failed ({result.stderr.strip() or f'exit {result.returncode}'})"
 
         records = []
         for line in result.stdout.splitlines():
@@ -797,14 +966,14 @@ class InstalledSoftwareTab(BaseInspectorTab):
                 "origin": origin or "-",
                 "installation": installation or "-",
             })
-        return records, True
+        return records, True, None
 
     def _collect_snaps(self):
         if not shutil.which("snap"):
-            return [], False
+            return [], False, "unavailable"
         result = self._run(["snap", "list"], timeout=35)
         if result.returncode != 0:
-            return [], True
+            return [], True, f"failed ({result.stderr.strip() or f'exit {result.returncode}'})"
 
         records = []
         lines = result.stdout.splitlines()
@@ -826,7 +995,7 @@ class InstalledSoftwareTab(BaseInspectorTab):
                 "publisher": publisher or "-",
                 "notes": notes or "-",
             })
-        return records, True
+        return records, True, None
 
     @staticmethod
     def _appimage_architecture(path):
@@ -958,6 +1127,10 @@ class InstalledSoftwareTab(BaseInspectorTab):
         # Results belonging to a previous inventory must not populate details
         # for this scan, even if a worker completes after Scan Again.
         self._metadata_generation += 1
+        self._documentation_cache.clear()
+        if self._documentation_dialog is not None:
+            self._documentation_dialog.close()
+        self.documentation_btn.setEnabled(False)
         self._detail_timer.stop()
         self._selected_detail_key = None
         self._detail_cache.clear()
@@ -969,26 +1142,29 @@ class InstalledSoftwareTab(BaseInspectorTab):
         QApplication.processEvents()
 
         counts = {"System Package": 0, "Flatpak": 0, "Snap": 0, "AppImage": 0}
-        source_notes = []
         try:
-            system_records, system_backend = self._collect_system_packages()
+            try:
+                system_records, system_backend, system_issue = self._collect_system_packages()
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                system_records, system_backend, system_issue = [], self._detect_system_backend(), f"failed ({exc})"
             self.modules_data.extend(system_records)
             counts["System Package"] = len(system_records)
-            source_notes.append(system_backend or "no distro package backend")
             QApplication.processEvents()
 
-            flatpak_records, flatpak_available = self._collect_flatpaks()
+            try:
+                flatpak_records, flatpak_available, flatpak_issue = self._collect_flatpaks()
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                flatpak_records, flatpak_available, flatpak_issue = [], True, f"failed ({exc})"
             self.modules_data.extend(flatpak_records)
             counts["Flatpak"] = len(flatpak_records)
-            if flatpak_available:
-                source_notes.append("Flatpak")
             QApplication.processEvents()
 
-            snap_records, snap_available = self._collect_snaps()
+            try:
+                snap_records, snap_available, snap_issue = self._collect_snaps()
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                snap_records, snap_available, snap_issue = [], True, f"failed ({exc})"
             self.modules_data.extend(snap_records)
             counts["Snap"] = len(snap_records)
-            if snap_available:
-                source_notes.append("Snap")
             QApplication.processEvents()
 
             appimage_records, scanned_folders = self._collect_appimages()
@@ -997,14 +1173,22 @@ class InstalledSoftwareTab(BaseInspectorTab):
 
             self.modules_data.sort(key=lambda record: (record.get("name", "").lower(), record.get("category", "")))
             self.has_scanned = True
-            self.stats_label.setText(f"Installed Software: {len(self.modules_data)}")
+            partial = any(issue and issue.startswith("failed") for issue in
+                          (system_issue, flatpak_issue, snap_issue))
+            self.stats_label.setText(
+                f"Installed Software: {len(self.modules_data)}" + (" (partial scan)" if partial else "")
+            )
             self.filter_modules()
             self.refresh_btn.setText("Scan Again")
             self.set_status(
-                "Scan complete - "
-                f"{counts['System Package']} system packages, "
-                f"{counts['Flatpak']} Flatpaks, {counts['Snap']} Snaps, "
-                f"{counts['AppImage']} AppImages discovered in {scanned_folders} readable configured folders."
+                ("Scan partial - " if partial else "Scan complete - ")
+                + (f"{counts['System Package']} system packages" if not system_issue
+                   else f"System packages: {system_issue}") + ", "
+                + (f"{counts['Flatpak']} Flatpaks" if not flatpak_issue
+                   else f"Flatpak: {flatpak_issue}") + ", "
+                + (f"{counts['Snap']} Snaps" if not snap_issue
+                   else f"Snap: {snap_issue}") + ", "
+                + f"{counts['AppImage']} AppImages discovered in {scanned_folders} readable configured folders."
             )
         except subprocess.TimeoutExpired:
             self.stats_label.setText("Installed Software: Scan incomplete")
@@ -1016,7 +1200,7 @@ class InstalledSoftwareTab(BaseInspectorTab):
         finally:
             self.refresh_btn.setEnabled(True)
 
-    def _render_record_details(self, record):
+    def _render_record_details(self, record, *, for_export=False):
         self.clear_info()
         preferred_order = [
             ("name", "Name"),
@@ -1050,13 +1234,19 @@ class InstalledSoftwareTab(BaseInspectorTab):
             self.append_key_value(label, value)
 
         if record.get("category") != "AppImage":
-            extra = self._detail_cache.get(self._detail_key(record))
-            # Exporting an unvisited row must not claim an asynchronous lookup
-            # is running or silently fetch every package's metadata.
-            if extra is not None or self._detail_key(record) == self._selected_detail_key:
+            key = self._detail_key(record)
+            extra = self._detail_cache.get(key)
+            if extra is not None or key == self._selected_detail_key or for_export:
                 self.append_info("\n--- Additional Package Metadata ---\n")
                 if extra is None:
-                    self.append_key_value("Status", "Loading local package metadata on selection...")
+                    if for_export:
+                        pending = key == self._selected_detail_key and (
+                            self._detail_timer.isActive()
+                            or (self._metadata_generation, key) in self._detail_tasks
+                        )
+                        self.append_key_value("Status", "Pending" if pending else "Not retrieved (on selection only)")
+                    else:
+                        self.append_key_value("Status", "Loading local package metadata on selection...")
                 else:
                     backend, fields = extra
                     self.append_key_value("Backend", backend)
@@ -1077,8 +1267,10 @@ class InstalledSoftwareTab(BaseInspectorTab):
     def on_module_select(self):
         self._detail_timer.stop()
         record = self.current_record()
+        self.documentation_btn.setEnabled(record is not None)
         self._selected_detail_key = self._detail_key(record) if record else None
         if not record:
+            self.clear_info()
             return
         self._render_record_details(record)
         self._scroll_details_to_top()
@@ -1153,6 +1345,16 @@ class InstalledSoftwareTab(BaseInspectorTab):
             "  Flatpak portal permission records: flatpak permission-show for the selected application and current user.\n"
             "  Snap: installed /snap/<name>/current/meta/snap.yaml, when readable.\n"
             "  AppImages have no authoritative package metadata; their existing file information remains unchanged.\n\n"
+            "Local documentation (Documentation... / F4)\n"
+            "  Discovery runs only when requested for the currently selected installed entry. No internet, download, repository sync or privileged access.\n"
+            "  RPM: rpm -q (identity check) and rpm -qd for files marked as documentation by the local installed RPM database.\n"
+            "  dpkg: dpkg-query -W (installed state/version check) and dpkg-query -L for package-owned local documentation files.\n"
+            "  pacman: pacman -Q (version check) and pacman -Ql for package-owned local documentation files.\n"
+            "  Flatpak: flatpak info --show-ref, --show-origin and --show-location for the selected local application deployment.\n"
+            "  Snap: recognised documentation directories in the selected locally mounted revision under /snap.\n"
+            "  AppImage: only same-filename local companion documents; not verified embedded AppImage documentation.\n"
+            "  Text, compressed text, manual pages, and HTML are read locally; PDFs are listed but cannot be displayed by the built-in text viewer.\n"
+            "  No documents found does not prove the application has no documentation.\n\n"
             "Important distinctions\n"
             "  AppImage discovery is folder-based because AppImage has no authoritative system-wide installed-package database.\n"
             "  Missing or unreadable AppImage search folders are skipped.\n"
@@ -1165,6 +1367,27 @@ class InstalledSoftwareTab(BaseInspectorTab):
         dialog = InstalledSoftwareOptionsDialog(self)
         dialog.exec()
 
+    def show_documentation(self):
+        record = self.current_record()
+        if record is None:
+            return
+        current_key = self._detail_key(record)
+        dialog = self._documentation_dialog
+        if dialog is not None:
+            if dialog.record_key == current_key and dialog.generation == self._metadata_generation:
+                dialog.raise_()
+                dialog.activateWindow()
+                return
+            dialog.close()
+        dialog = InstalledSoftwareDocumentationDialog(self, record)
+        self._documentation_dialog = dialog
+        dialog.finished.connect(lambda _result, opened=dialog: self._documentation_closed(opened))
+        dialog.show()
+
+    def _documentation_closed(self, dialog):
+        if self._documentation_dialog is dialog:
+            self._documentation_dialog = None
+
     def _add_shortcut(self, sequence, callback):
         shortcut = QShortcut(QKeySequence(sequence), self)
         shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -1173,6 +1396,7 @@ class InstalledSoftwareTab(BaseInspectorTab):
 
     def _install_shortcuts(self):
         self._add_shortcut("F3", self.toggle_metadata_panel)
+        self._add_shortcut("F4", self.show_documentation)
         self._add_shortcut("Ctrl+L", self.toggle_details_orientation)
         self._add_shortcut("Shift+F5", self.refresh_btn.click)
         self._add_shortcut("Ctrl+/", self.show_options)
@@ -1244,7 +1468,7 @@ class InstalledSoftwareTab(BaseInspectorTab):
         temp = QTextEdit()
         self.info_text = temp
         try:
-            self._render_record_details(record)
+            self._render_record_details(record, for_export=True)
             return temp.toPlainText()
         finally:
             self.info_text = original_info
