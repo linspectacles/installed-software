@@ -9,16 +9,16 @@ Current release: **0.1.3**
 Repository: <https://github.com/linspectacles/installed-software>
 
 <p align="center">
-  <a href="https://github.com/brunonlinespace/brunonlinespace/blob/main/linspectacles/installed-software.png">
+  <a href="https://github.com/linspectacles/linspectacles/blob/main/screenshots/applets/installed-software.png">
     <img
-      src="https://raw.githubusercontent.com/brunonlinespace/brunonlinespace/main/linspectacles/installed-software.png"
+      src="https://raw.githubusercontent.com/linspectacles/linspectacles/main/screenshots/applets/installed-software.png"
       alt="Installed Software screenshot"
       width="900"
     >
   </a>
 </p>
 
-## What Installed Software is
+## Overview
 
 Installed Software answers a focused question: **what software is visible through the supported package/application sources on this system?**
 
@@ -29,7 +29,7 @@ The applet reports information available from its documented Linux sources. Data
 - Distribution-package inventory using the native RPM, dpkg or pacman backend selected for the system.
 - Rich local package metadata is retrieved asynchronously when a package is selected and cached until the next scan.
 - Flatpak application inventory when `flatpak` is available.
-- Selected Flatpaks expose runtime and SDK details, installed runtime matches, sandbox permissions, override layers and current-user portal permission records.
+- Selected Flatpaks expose runtime and SDK details, installed runtime matches, sandbox permissions, user/system and global/application overrides and current-user portal permission records.
 - Snap package inventory when `snap` is available.
 - Recursive AppImage discovery inside user-configured search folders.
 - AppImage architecture read from the ELF header where available, with conservative name/version inference from filenames.
@@ -48,23 +48,32 @@ The applet reports information available from its documented Linux sources. Data
 - Configured folders for `.AppImage` discovery.
 - On-demand local documentation: `rpm -qd` (with a selected-package identity check), `dpkg-query -L`, `pacman -Ql`, selected Flatpak deployment via `flatpak info --show-location`, mounted Snap revision documentation directories, or exact-name AppImage companion files.
 
-The applet uses those sources according to the acquisition paths implemented in this release. Optional tools or privileged helpers only affect the views/actions that explicitly use them; they are not treated as silent substitutes for unrelated sources.
-
 The initial scan builds the inventory only. Additional local metadata is requested asynchronously on selection, cached for the current scan and refreshed after Scan Again; these lookups do not initiate network queries. Flatpak-reported permissions, user/system overrides and portal permission records are separate evidence, not proof of the complete effective permissions of a running sandbox.
+
+Optional package-manager tools provide only their own package inventories or selected-package metadata and documentation; they are not silent substitutes for unrelated sources.
 
 ## Interface
 
 Installed Software follows the LinSpectacles inventory + **Metadata Details** pattern where applicable: an acquired inventory remains separate from the details for the selected record, and search/filter controls operate on the data the applet has actually collected.
 
-Keyboard shortcuts: `F4` opens offline Documentation for the selected entry; `F3` shows or hides Metadata Details; `Ctrl+L` switches the details layout; `Shift+F5` scans again; `Ctrl+/` opens Options; and `Ctrl+F` focuses Search.
-
 The dedicated **Documentation...** button reads only local documentation attributable to the selected installed entry: package-owned files or files within its local deployment; AppImage companions are labelled as associated, not verified package-owned. Plain text, compressed text, HTML (text-only) and local manual pages can be viewed internally; PDFs are listed when found but cannot be displayed by the built-in text viewer. Missing documentation is not evidence that none exists. Documentation is not scanned as part of the initial inventory.
 
-The applet's **Options** surface provides the presentation/source/about controls implemented by this release, together with export controls where present in the source. Applet-specific actions remain explicit rather than being folded into background collection.
+**Options** provides **AppImage Folders**, **Appearance**, **Sources**, **Export**, and **About**.
 
 ## Read-only and scope boundaries
 
 Installed Software inventories software; it does not install, remove, update or modify packages or applications. AppImage discovery is intentionally folder-based because AppImage has no authoritative system-wide installed-package database.
+
+## Useful keyboard shortcuts
+
+| Command | Shortcut |
+| --- | --- |
+| Show / hide Metadata Details | `F3` |
+| Toggle Horizontal / Vertical details | `Ctrl+L` |
+| Scan / refresh inventory | `Shift+F5` |
+| Options | `Ctrl+/` |
+| Documentation | `F4` |
+| Focus search | `Ctrl+F` |
 
 ## Running from source
 
@@ -75,16 +84,14 @@ The supplied source is directly runnable on Linux. The Python-side requirements 
 
 Create a local virtual environment if you do not already have the required Python packages in the environment you want to use:
 
+The standalone launcher imports the `linspectacles_installed_software` package. If your extracted source folder has a different name (for example, `installed-software-main` after downloading from GitHub), rename it to `linspectacles_installed_software` first. Run the following commands from its parent directory:
+
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install PyQt6
 python3 linspectacles_installed_software/standalone.py
 ```
-
-Linux commands, procfs/sysfs interfaces, system services, or optional helpers mentioned in **Data sources and acquisition** are applet-specific runtime inputs. Data that is unavailable, restricted, or not reported by those sources remains explicitly unavailable rather than being inferred.
-
-No RPM installation instructions are included in this README.
 
 ## LinSpectacles Hub
 
@@ -104,15 +111,15 @@ The applet source is contained in:
 linspectacles_installed_software/
 ├── __init__.py
 ├── applet.json
-├── standalone.py
 ├── LICENSE
 ├── README.md
+├── standalone.py
 └── installed_software/
     ├── __init__.py
-    ├── applet.py
-    ├── _support.py
-    ├── _package_metadata.py
     ├── _documentation.py
+    ├── _package_metadata.py
+    ├── _support.py
+    ├── applet.py
     └── icon.png
 ```
 
@@ -120,11 +127,9 @@ linspectacles_installed_software/
 
 ## Configuration
 
-Presentation and inspection preferences are persisted only through the settings mechanisms already implemented by the applet. Persisted UI state does not grant the applet permission to modify the inspected Linux subsystem.
+The applet saves Metadata Details layout and Metadata Details visibility. AppImage search folders are saved in `applet-config.json` at the applet root when that location is writable.
 
-## Scope
-
-Installed Software is intentionally specialist. Related Linux information that belongs to another LinSpectacles subsystem remains outside this applet rather than being inferred or duplicated here.
+Persisted UI state does not grant the applet permission to modify the inspected Linux subsystem.
 
 ## License
 
@@ -134,6 +139,7 @@ GNU General Public License v3.0 or later. See [`LICENSE`](LICENSE).
 
 - LinSpectacles organisation: <https://github.com/linspectacles/>
 - LinSpectacles Hub: <https://github.com/linspectacles/linspectacles-hub>
+- LinSpectacles Fedora COPR: <https://copr.fedorainfracloud.org/coprs/brunonlinespace/linspectacles/>
 - Repository: <https://github.com/linspectacles/installed-software>
 - Issues: <https://github.com/linspectacles/installed-software/issues>
 
